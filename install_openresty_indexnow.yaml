@@ -1,76 +1,87 @@
 ---
-- name: Подготовить ключи IndexNow на контроллере до сборки OpenResty
+# BEGIN IndexNow prepare
+- name: IndexNow | Подготовка перед сборкой OpenResty
   hosts: docker
   gather_facts: false
   strategy: linear
   any_errors_fatal: true
   become: false
   tasks:
-    - name: Проверить состав группы и режим запуска
-      ansible.builtin.assert:
-        that:
-          - ansible_play_hosts | map('split', '.') | map('first') | sort | list == ['docker1', 'docker2']
-          - ansible_run_tags | list == ['all'] and ansible_skip_tags | length == 0
-        fail_msg: Запустите полный плейбук для docker1 и docker2 без тегов и ограничений на один узел.
-      run_once: true
+    - name: IndexNow | Проверить исходники на контроллере
+      when:
+        - indexnow_enabled | default(true) | bool
+        - not (indexnow_outer_wrapper | default(false) | bool)
+        - ansible_run_tags | list == ['all']
+        - ansible_skip_tags | length == 0
+        - ansible_play_hosts | map('split', '.') | map('first') | sort | list == ['docker1', 'docker2']
+      block:
+        - name: IndexNow | Проверить план и подготовить ключи для статики
+          run_once: true
+          ansible.builtin.command:
+            argv:
+              - "{{ ansible_playbook_python }}"
+              - "{{ playbook_dir }}/indexnow/indexnow.py"
+              - "{{ 'plan' if ansible_check_mode else 'prepare' }}"
+              - --initial
+              - "{{ indexnow_initial | default('baseline') }}"
+          check_mode: false
+          delegate_to: localhost
+          register: indexnow_preflight
+          changed_when: "'KEY_CREATED' in indexnow_preflight.stdout"
 
-    - name: Проверить исходники и разместить постоянные ключи рядом с sitemap.xml
-      ansible.builtin.command:
-        argv:
-          - "{{ ansible_playbook_python }}"
-          - "{{ playbook_dir }}/indexnow/indexnow.py"
-          - "{{ 'plan' if ansible_check_mode else 'prepare' }}"
-          - --initial
-          - "{{ indexnow_initial | default('baseline') }}"
-      check_mode: false
-      delegate_to: localhost
-      run_once: true
-      register: indexnow_preflight
-      changed_when: "'KEY_CREATED' in indexnow_preflight.stdout"
+        - name: IndexNow | Подтвердить подготовку в текущем запуске
+          run_once: true
+          ansible.builtin.set_fact:
+            indexnow_controller_ready: true
 
-    - name: Показать план по каждому сайту
-      ansible.builtin.debug:
-        var: indexnow_preflight.stdout_lines
-      run_once: true
+        - name: IndexNow | Показать план
+          run_once: true
+          ansible.builtin.debug:
+            var: indexnow_preflight.stdout_lines
+# END IndexNow prepare
 
 - name: Выполнить штатную публикацию
   ansible.builtin.import_playbook: install_openresty.yaml
+  vars:
+    indexnow_outer_wrapper: true
 
-- name: Проверить результат на двух узлах и отправить изменения в Яндекс
+# BEGIN IndexNow submit
+- name: IndexNow | Проверка после публикации OpenResty
   hosts: docker
   gather_facts: false
   strategy: linear
   any_errors_fatal: true
   become: false
   tasks:
-    - name: Исключить отправку после неполной выкладки
-      ansible.builtin.assert:
-        that:
-          - ansible_play_hosts | map('split', '.') | map('first') | sort | list == ['docker1', 'docker2']
-          - ansible_run_tags | list == ['all'] and ansible_skip_tags | length == 0
-          - indexnow_preflight is defined and indexnow_preflight is succeeded
-      run_once: true
+    - name: IndexNow | Отправить изменения с контроллера
+      when:
+        - indexnow_enabled | default(true) | bool
+        - not (indexnow_outer_wrapper | default(false) | bool)
+        - ansible_run_tags | list == ['all']
+        - ansible_skip_tags | length == 0
+        - ansible_play_hosts | map('split', '.') | map('first') | sort | list == ['docker1', 'docker2']
+        - not ansible_check_mode
+        - indexnow_controller_ready | default(false) | bool
+      block:
+        - name: IndexNow | Проверить HTTPS на обоих узлах и домене, уведомить Яндекс
+          run_once: true
+          ansible.builtin.command:
+            argv:
+              - "{{ ansible_playbook_python }}"
+              - "{{ playbook_dir }}/indexnow/indexnow.py"
+              - submit
+              - --initial
+              - "{{ indexnow_initial | default('baseline') }}"
+              - --node
+              - "{{ hostvars[ansible_play_hosts[0]].ansible_host | default(ansible_play_hosts[0]) }}"
+              - --node
+              - "{{ hostvars[ansible_play_hosts[1]].ansible_host | default(ansible_play_hosts[1]) }}"
+          delegate_to: localhost
+          register: indexnow_result
+          changed_when: "'POST' in indexnow_result.stdout or 'BASELINE' in indexnow_result.stdout"
 
-    - name: Сверить HTTPS и передать подтверждённые изменения один раз с контроллера
-      ansible.builtin.command:
-        argv:
-          - "{{ ansible_playbook_python }}"
-          - "{{ playbook_dir }}/indexnow/indexnow.py"
-          - submit
-          - --initial
-          - "{{ indexnow_initial | default('baseline') }}"
-          - --node
-          - "{{ hostvars[ansible_play_hosts[0]].ansible_host | default(ansible_play_hosts[0]) }}"
-          - --node
-          - "{{ hostvars[ansible_play_hosts[1]].ansible_host | default(ansible_play_hosts[1]) }}"
-      delegate_to: localhost
-      run_once: true
-      register: indexnow_result
-      when: not ansible_check_mode
-      changed_when: "'POST' in indexnow_result.stdout or 'BASELINE' in indexnow_result.stdout"
-
-    - name: Показать ответы API и состояние проверки ключей
-      ansible.builtin.debug:
-        var: indexnow_result.stdout_lines
-      run_once: true
-      when: not ansible_check_mode
+        - name: IndexNow | Показать ответы API
+          run_once: true
+          ansible.builtin.debug:
+            var: indexnow_result.stdout_lines
+# END IndexNow submit

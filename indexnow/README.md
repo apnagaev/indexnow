@@ -1,6 +1,6 @@
 # IndexNow для Яндекса после выкладки OpenResty
 
-Запускайте `install_openresty_indexnow.yaml` из `/ansible` для публикации сайтов. Внутри он вызывает ваш существующий `install_openresty.yaml` ровно один раз. Файлы текущего плейбука, inventory и конфигурации HTTPS менять не требуется. Запуск старого плейбука напрямую пропустит отправку в Яндекс.
+Запускайте `install_openresty.yaml` из каталога Ansible. Установщик добавляет этапы IndexNow до и после существующих plays. Штатные задачи остаются на месте. При редактировании плейбука добавляйте новые задачи OpenResty между блоками подготовки и отправки. Обновлённый `install_openresty_indexnow.yaml` оставлен для совместимости. При вызове через него переменная `indexnow_outer_wrapper` выключает вложенные этапы IndexNow.
 
 ## Перед первым запуском
 
@@ -13,11 +13,11 @@ cd /ansible
 test -f install_openresty.yaml
 python3 -B indexnow/test_indexnow.py
 python3 indexnow/indexnow.py plan --initial articles-20261222
-ansible-playbook install_openresty_indexnow.yaml -i hosts --syntax-check
-ansible-playbook install_openresty_indexnow.yaml -i hosts --list-hosts
+ansible-playbook install_openresty.yaml -i hosts --syntax-check
+ansible-playbook install_openresty.yaml -i hosts --list-hosts
 ```
 
-Проверка `plan` читает локальные HTML и XML, не создаёт ключи или состояние. Для старта нужны обе машины в группе `docker` с именами docker1 и docker2 либо соответствующими полными доменными именами. Не ограничивайте запуск тегами или одним узлом.
+Проверка `plan` читает локальные HTML и XML, не создаёт ключи или состояние. Для старта нужны обе машины в группе `docker` с именами docker1 и docker2 либо соответствующими полными доменными именами. Когда доступен только один узел либо выбраны отдельные теги, IndexNow пропускается. Для штатного обслуживания с отключённым IndexNow используйте `-e indexnow_enabled=false`.
 
 Поиск карт выполняется рекурсивно в `/ansible/files/openresty/conf/content/`. У каждого сайта должен быть один `sitemap.xml` формата urlset в корне его статических файлов. Список сайтов и 15 адресов для первого запуска находится в `indexnow/sites.json`. Сайты выбираются по домену в XML. Поддержаны прямые адреса HTML и каталоги с `index.html`. Имена путей соответствуют текущей структуре сайтов, без параметров запроса и фрагментов.
 
@@ -32,6 +32,21 @@ if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 fi
 ```
 
+## Проверка установки и тесты
+
+В каталоге проекта Ansible выполните следующие команды.
+
+```bash
+cd /ansible
+python3 /opt/openresty-indexnow/integrate.py
+python3 -B /opt/openresty-indexnow/test_integration.py -v
+python3 -B indexnow/test_indexnow.py -v
+```
+
+При наличии Ansible тест запускает отдельный временный плейбук с двумя локальными узлами, тестовым inventory и заглушкой отправки. Сайты и API Яндекса в этих тестах не используются. Файлы установщика и его проверки остаются в клоне репозитория.
+
+Для нестандартного каталога или inventory передайте `--root /путь/к/ansible -i имя_inventory`. Установщик ожидает один YAML-документ со списком plays. Если в рабочей копии есть собственные изменения скрипта или прежней обёртки, сравните их с репозиторием. Установщик не затирает такие файлы. Существующий `sites.json` сохраняется.
+
 ## Выкладка
 
 В примерах параметры SSH берутся из inventory или конфигурации Ansible. При необходимости добавьте свои параметры `--key-file` и `-u`.
@@ -40,7 +55,7 @@ fi
 
 ```bash
 cd /ansible
-ansible-playbook install_openresty_indexnow.yaml \
+ansible-playbook install_openresty.yaml \
   -i hosts
 ```
 
@@ -48,12 +63,12 @@ ansible-playbook install_openresty_indexnow.yaml \
 
 ```bash
 cd /ansible
-ansible-playbook install_openresty_indexnow.yaml \
+ansible-playbook install_openresty.yaml \
   -i hosts \
   -e indexnow_initial=articles-20261222
 ```
 
-Для сайта, по которому уже есть сохранённое состояние, параметр первого запуска игнорируется. После частичной ошибки повторите исходную команду с тем же параметром. Уже принятые пакеты без изменений повторно не отправляются.
+Для сайта, по которому уже есть сохранённое состояние, параметр первого запуска игнорируется. После перехода с обёртки не удаляйте снимки и не повторяйте начальную рассылку. После частичной ошибки повторите исходную команду с тем же параметром. Уже принятые пакеты без изменений повторно не отправляются.
 
 ## Что проверяет автоматизация
 
@@ -84,6 +99,13 @@ ansible-playbook install_openresty_indexnow.yaml \
 
 Состояние и копии ключей находятся в `~/.local/state/openresty-indexnow/` на контроллере у пользователя, запускающего Ansible. Для root это `/root/.local/state/openresty-indexnow/`. Не меняйте пользователя между выкладками. Сохраните резервную копию этого каталога с ограниченным доступом. Не добавляйте ключи в Git, карту сайта или публичные отчёты. При утрате JSON-снимков следующий запуск заново примет состояние за исходное. При тайм-ауте после отправки сервер мог принять пакет до разрыва связи. Перед повтором проверьте Вебмастер.
 
-Чтобы прекратить уведомления, вернитесь к запуску штатного `install_openresty.yaml`. Файлы ключей можно оставить для завершения проверки. Чтобы отозвать их, удалите только соответствующие TXT-файлы из корней семи сайтов, сверив имена с копиями ключей на контроллере, и выполните обычную публикацию. Новый запуск обёртки восстановит файлы из копий.
+Для разового отключения используйте `ansible-playbook install_openresty.yaml -i hosts -e indexnow_enabled=false`. Для постоянного отключения выполните команду удаления интеграции.
+
+```bash
+cd /ansible
+python3 /opt/openresty-indexnow/integrate.py --remove
+```
+
+Команда проверяет синтаксис результата и удаляет только два управляемых блока из `install_openresty.yaml`. Правки штатных задач между ними сохраняются. Резервные копии изменяемых плейбуков находятся в `~/.local/state/openresty-indexnow/backups/`. После отключения используйте штатный плейбук. Отдельная обёртка по-прежнему запускает IndexNow. Файлы ключей можно оставить для завершения проверки. Чтобы отозвать их, удалите только соответствующие TXT-файлы из корней семи сайтов, сверив имена с копиями ключей на контроллере, и выполните обычную публикацию. Новый запуск обёртки восстановит файлы из копий.
 
 [Подключение IndexNow](https://yandex.ru/support/webmaster/ru/indexing-options/index-now.html) · [Требования к ключу](https://yandex.ru/support/webmaster/ru/indexnow/key) · [Справочник API Яндекса](https://yandex.ru/support/webmaster/ru/indexnow/reference)
