@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+*.retry
+.venv/
+/hosts
+/keys/
+/files/openresty/
+*.key
+/.local/state/openresty-indexnow/
